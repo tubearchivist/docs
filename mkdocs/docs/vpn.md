@@ -11,13 +11,13 @@ As [established](faq.md#how-do-i-tunnel-all-traffic-from-this-container), using 
 !!! credit
     Core concepts of this section are largely inspired by the excellent article by [linuxserver.io](https://www.linuxserver.io) titled [Routing Docker Host And Container Traffic Through WireGuard](https://www.linuxserver.io/blog/routing-docker-host-and-container-traffic-through-wireguard#routing-docker-host-and-container-traffic-through-wireguard).
 
-**Pros and Cons**:
-
+**Pros**:
 <ul class="pros">
   <li>Retain most of Docker native networking convenience</li>
   <li>Use any VPN container you prefer</li>
 </ul>
 
+**Cons**:
 <ul class="cons">
   <li>Needs higher permission on the Container you want to route, to allow network configuration changes: <b>NET_ADMIN</b>.</li>
   <li>More complex to setup initially</li>
@@ -134,20 +134,111 @@ Verify inside the TA container that you are connected to the expected VPN server
 ## Gluetun
 
 !!! info
-    If you have a successful and working setup using Gluetun with **Tube Archivist**, please extend this documentation.
+    This configuration is what works for one user, and while the instructions have been written to be generic, this may not be the optimal setup.
 
-**Pros and Cons**:
-
+**Pros**:
 <ul class="pros">
   <li>VPN container is very easy to setup</li>
   <li>Built-in compatibility for various providers, protocols, etc.</li>
   <li>Well established in the self-hosted community</li>
 </ul>
 
+**Cons**:
 <ul class="cons">
   <li>Handover of large parts of host networking stack to Gluetun</li>
   <li>Loss of configuration options provided by Docker and Docker Compose</li>
+  <li>Potential security concerns if sharing Gluetun with other services</li>
 </ul>
+
+### Core Concepts
+- Configure Gluetun as desired following the wiki linked below
+- Add TA port to Gluetun's compose.yaml or Docker command if needed
+- Set network mode of all TA containers to the Gluetun container
+
+### Create Gluetun container
+First, you'll need to decide whether you want Gluetun to be part of your TA docker-compose project or run it on its own. There is no functional difference in either option; it's mainly dependent on how you organize your setup. If you plan to have other containers also use Gluetun, it would make sense to keep it in a separate compose project or run it as a standalone container, but adding it to the TA compose file doesn't mean you can't attach new containers later. It just means you have to remember it's in your TA project.
+
+If you want to make Gluetun separate from your TA stack, the only change you need to make is adding your TA port to the published ports on the container:
+```yaml
+services:
+  gluetun:
+    image: 'qmcgaw/gluetun:latest'
+    container_name: gluetun
+    ports:
+      - 8000:8000 # change based on your TA port
+    [...] # other config items
+```
+You may also want to explicitly define the Gluetun container's name with `container_name`, as above, to make a later step easier.
+
+If you want to make Gluetun part of your TA compose project, add it to TA's compose.yaml as another service:
+```yaml
+services:
+  tubearchivist:
+    image: 'bbilly1/tubearchivist:latest'
+    [...]
+  gluetun:
+    image: 'qmcgaw/gluetun:latest'
+    ports:
+      - 8000:8000 # change based on your TA port
+    [...]
+```
+
+Either way, you'll need to configure the TA containers (all of them) to use the Gluetun container's network via the `network_mode` setting:
+```yaml
+services:
+  tubearchivist:
+    image: 'bbilly1/tubearchivist:latest'
+    network_mode: 'container:gluetun' # use whatever the Gluetun container's name is
+    [...]
+  archivist-redis:
+    image: 'redis'
+    network_mode: 'container:gluetun'
+    [...]
+  archivist-es:
+    image: 'bbilly1/tubearchivist-es'
+    network_mode: 'container:gluetun'
+    [...]
+```
+
+You **must** remove any other network configuration settings from the TA service definition in your compose project or you'll get an error when it starts. This is why you published your TA port in the Gluetun container: TA's network _is_ Gluetun's network; it doesn't have its own and therefore can't control it.
+
+Now you can verify TA is routing through your VPN via something like `curl ifconfig.me`.
+
+### Using a reverse proxy
+If you want to use a reverse proxy with TA behind a VPN without also requiring the proxy to use Gluetun, simply attach the reverse proxy to Gluetun's network. For example:
+
+**Gluetun compose.yaml**
+```yaml
+services:
+  gluetun:
+    image: 'qmcgaw/gluetun:latest'
+    networks:
+      - gluetun
+    [...]
+
+networks:
+  gluetun:
+```
+
+**Reverse proxy compose.yaml**
+```yaml
+services:
+  npmplus:
+    image: 'docker.io/zoeyvid/npmplus:latest'
+  networks:
+    - gluetun
+  [...]
+
+networks:
+  gluetun:
+    external: true
+    name: gluetun # this must match whatever name you gave the Gluetun network
+```
+
+You no longer need to publish the TA ports in your Gluetun config, as containers sharing a network can always talk to each other on ports they expose in their Dockerfiles.
+
+### An anecdote on security
+Keep in mind that any other containers you use with Gluetun will be sharing a network with TA with no isolation, meaning if a vulnerability is found in one application, it could be used to exploit TA or vice versa. It may be possible to restructure this setup and use `gw_priority` to route traffic through Gluetun without needing `network_mode`, but this method is what's in Gluetun's guide. Just be sure to limit your Gluetun usage to what's absolutely necessary or use multiple instances (but be mindful of your VPN provider's limits).
 
 **Links**:
 
